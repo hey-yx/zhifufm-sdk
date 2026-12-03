@@ -111,7 +111,8 @@ describe('createZhifuClient', () => {
       payUrl: 'https://page-demo.zhifu.fm.it88168.com/pay/PF999',
       platformOrderId: 'PF999',
     })
-    expect(capturedUrl).toContain('/api/v2/startOrder?')
+    expect(capturedUrl).toContain('/api/startOrder?')
+    expect(capturedUrl).toContain('signType=RSA2')
     expect(capturedUrl).toContain('amount=3.99')
     expect(capturedUrl).toContain('payType=tloop')
   })
@@ -157,6 +158,47 @@ describe('createZhifuClient', () => {
     expect(parsed.amountCents).toBe(990)
   })
 
+  test('verifyNotify & parseNotify support signType=RSA2 + sign format', async () => {
+    const merchant = genKeyPair()
+    const platform = genKeyPair()
+
+    globalThis.fetch = (async () => {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { publicKeyPem: platform.publicKey },
+        }),
+        { status: 200 },
+      )
+    }) as typeof fetch
+
+    const client = createZhifuClient({
+      baseUrl: 'https://api-demo.zhifu.fm.it88168.com/api',
+      mchNum: 'MCH001',
+      privateKey: merchant.privateKey,
+      notifyUrl: 'https://example.com/notify',
+    })
+
+    const payload: Record<string, unknown> = {
+      merchantId: 'MCH001',
+      merchantNum: 'MCH001',
+      orderNo: 'ORD003',
+      platformOrderNo: 'PF003',
+      amount: '12.00',
+      state: '1',
+      signType: 'RSA2',
+      timestamp: '1730900000',
+    }
+    const sig = rsa2Sign(payload, platform.privateKey)
+    payload.sign = sig.replace(/\+/g, ' ')
+
+    const parsed = await client.parseNotify(payload)
+    expect(parsed.verified).toBe(true)
+    expect(parsed.paid).toBe(true)
+    expect(parsed.outTradeNo).toBe('ORD003')
+    expect(parsed.amountCents).toBe(1200)
+  })
+
   test('queryOrder falls back to page getOrderGatheringCode on code 6003', async () => {
     const { privateKey } = genKeyPair()
     const calls: string[] = []
@@ -164,7 +206,7 @@ describe('createZhifuClient', () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input)
       calls.push(url)
-      if (url.includes('/v2/queryOutOrder')) {
+      if (url.includes('/api/queryOutOrder')) {
         return new Response(JSON.stringify({ success: false, code: 6003 }), { status: 200 })
       }
       return new Response(
@@ -192,6 +234,7 @@ describe('createZhifuClient', () => {
     const res = await client.queryOrder('ORD777', 'PF777')
     expect(res).toEqual({ paid: true, payNo: 'PAY777', totalFee: '3.99' })
     expect(calls.length).toBe(2)
+    expect(calls[0]).toContain('sign_type=RSA2')
     expect(calls[1]).toContain('https://page-demo.zhifu.fm.it88168.com/api/getOrderGatheringCode')
   })
 })

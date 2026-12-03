@@ -72,8 +72,9 @@ export function createZhifuClient(cfg) {
         if (returnUrl)
             params.returnUrl = returnUrl;
         params.sign = rsa2Sign(params, cfg.privateKey);
+        params.signType = 'RSA2';
         const qs = new URLSearchParams(params).toString();
-        const res = await fetch(`${getApiBase()}/v2/startOrder?${qs}`, {
+        const res = await fetch(`${getApiBase()}/startOrder?${qs}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             signal: AbortSignal.timeout(createTimeoutMs),
@@ -117,14 +118,18 @@ export function createZhifuClient(cfg) {
         if (!mchNum || mchNum !== cfg.mchNum)
             return false;
         // GET 回调查询串里 Base64 的 '+' 会被 URLSearchParams 解码成空格，验签前还原。
-        const signV2 = String(data.sign_v2 || '').trim().replace(/ /g, '+');
-        if (signV2 && data.timestamp) {
+        // 兼容新版文档（signType=RSA2 + sign）与历史格式（sign_v2）。
+        const signType = String(data.signType || data.sign_type || '').toUpperCase();
+        const rawRsaSign = String(data.sign_v2 || '').trim() ||
+            (signType === 'RSA2' || signType === 'RSA' ? String(data.sign || '').trim() : '');
+        const rsaSig = rawRsaSign.replace(/ /g, '+');
+        if (rsaSig && data.timestamp) {
             const pubKey = await getPlatformPublicKey(false);
-            if (rsa2Verify(data, signV2, pubKey))
+            if (rsa2Verify(data, rsaSig, pubKey))
                 return true;
             // 平台轮换密钥时刷新一次公钥再验
             const refreshed = await getPlatformPublicKey(true);
-            if (refreshed && refreshed !== pubKey && rsa2Verify(data, signV2, refreshed))
+            if (refreshed && refreshed !== pubKey && rsa2Verify(data, rsaSig, refreshed))
                 return true;
         }
         // 重试或补发回调可能丢失 sign_v2/timestamp 或增删附加参数，向官方收银台查单接口二次核实。
@@ -172,9 +177,10 @@ export function createZhifuClient(cfg) {
             timestamp: Math.floor(Date.now() / 1000).toString(),
         };
         params.sign = rsa2Sign(params, cfg.privateKey);
+        params.sign_type = 'RSA2';
         try {
             const qs = new URLSearchParams(params).toString();
-            const res = await fetch(`${getApiBase()}/v2/queryOutOrder?${qs}`, {
+            const res = await fetch(`${getApiBase()}/queryOutOrder?${qs}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 signal: AbortSignal.timeout(shortTimeoutMs),
